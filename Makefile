@@ -1239,6 +1239,7 @@ runtime_COMMON_C_SOURCES = \
   lf_skiplist \
   main \
   major_gc \
+  mc \
   md5 \
   memory \
   memprof \

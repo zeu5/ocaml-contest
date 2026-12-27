@@ -1,0 +1,113 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+ITERATIONS=50
+STRATEGY="random"
+GRANULARITY="sync"
+BASE_SEED=1
+PCT_DEPTH=2
+PCT_STEPS=50
+FAIR_PREFIX=1000
+MAX_STEPS=1000000
+REPLAY_TRACE=""
+TRACE_OUT="/tmp/ocamlmc_fail.trace"
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+OCAMLRUN="${SCRIPT_DIR}/../runtime/ocamlrun"
+VERBOSE=0
+
+usage() {
+  cat <<EOF
+Usage: $(basename "$0") [options] <program.byte> [-- args...]
+
+Options:
+  -n, --iterations <N>     Number of test iterations (default: $ITERATIONS)
+  -s, --strategy <S>       random | pct | fair-pct | replay (default: $STRATEGY)
+  -g, --granularity <G>    sync | full (default: $GRANULARITY)
+  --seed <SEED>            Base PRNG seed (default: $BASE_SEED)
+  --pct-depth <D>          Bug depth for pct/fair-pct (default: $PCT_DEPTH)
+  --pct-steps <K>          Estimated steps for pct change points (default: $PCT_STEPS)
+  --fair-prefix <P>        Prefix steps for fair-pct (default: $FAIR_PREFIX)
+  --max-steps <M>          Max scheduling steps per run (default: $MAX_STEPS)
+  --replay <TRACE>         Replay a recorded schedule trace
+  --trace-out <PATH>       Save failing trace to PATH (default: $TRACE_OUT)
+  --ocamlrun <PATH>        Path to ocamlrun (default: $OCAMLRUN)
+  -v, --verbose            Print every scheduling decision
+  -h, --help               Show this help
+EOF
+}
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    -n|--iterations) ITERATIONS="$2"; shift 2 ;;
+    -s|--strategy) STRATEGY="$2"; shift 2 ;;
+    -g|--granularity) GRANULARITY="$2"; shift 2 ;;
+    --seed) BASE_SEED="$2"; shift 2 ;;
+    --pct-depth) PCT_DEPTH="$2"; shift 2 ;;
+    --pct-steps) PCT_STEPS="$2"; shift 2 ;;
+    --fair-prefix) FAIR_PREFIX="$2"; shift 2 ;;
+    --max-steps) MAX_STEPS="$2"; shift 2 ;;
+    --replay) REPLAY_TRACE="$2"; STRATEGY="replay"; ITERATIONS=1; shift 2 ;;
+    --trace-out) TRACE_OUT="$2"; shift 2 ;;
+    --ocamlrun) OCAMLRUN="$2"; shift 2 ;;
+    -v|--verbose) VERBOSE=1; shift ;;
+    -h|--help) usage; exit 0 ;;
+    --) shift; break ;;
+    -*) echo "Unknown option: $1" >&2; usage >&2; exit 2 ;;
+    *) break ;;
+  esac
+done
+
+if [[ $# -lt 1 ]]; then
+  usage >&2
+  exit 2
+fi
+
+PROG="$1"
+shift
+
+if [[ ! -x "$OCAMLRUN" ]]; then
+  echo "[ocamlmc] error: ocamlrun not found or not executable at $OCAMLRUN" >&2
+  exit 2
+fi
+
+if [[ -n "$REPLAY_TRACE" ]]; then
+  echo "[ocamlmc] Replaying trace $REPLAY_TRACE on $PROG (granularity=$GRANULARITY)"
+  MC_CFG="strategy=replay,granularity=${GRANULARITY},trace_in=${REPLAY_TRACE},max_steps=${MAX_STEPS},verbose=${VERBOSE}"
+  set +e
+  OCAML_MC="$MC_CFG" "$OCAMLRUN" "$PROG" "$@"
+  RC=$?
+  set -e
+  if [[ $RC -eq 0 ]]; then
+    echo "[ocamlmc] Replay exited cleanly (code 0)"
+  elif [[ $RC -eq 42 ]]; then
+    echo "[ocamlmc] Replay reproduced DEADLOCK (exit code 42)"
+  elif [[ $RC -eq 43 ]]; then
+    echo "[ocamlmc] Replay reproduced MAX_STEPS/livelock (exit code 43)"
+  else
+    echo "[ocamlmc] Replay reproduced FAILURE (exit code $RC)"
+  fi
+  exit $RC
+fi
+
+echo "[ocamlmc] Running $PROG: iterations=$ITERATIONS strategy=$STRATEGY granularity=$GRANULARITY base_seed=$BASE_SEED"
+
+for ((i = 1; i <= ITERATIONS; i++)); do
+  SEED=$((BASE_SEED + i - 1))
+  MC_CFG="strategy=${STRATEGY},granularity=${GRANULARITY},seed=${SEED},pct_depth=${PCT_DEPTH},pct_steps=${PCT_STEPS},fair_prefix=${FAIR_PREFIX},max_steps=${MAX_STEPS},trace_out=${TRACE_OUT},verbose=${VERBOSE}"
+  set +e
+  OCAML_MC="$MC_CFG" "$OCAMLRUN" "$PROG" "$@"
+  RC=$?
+  set -e
+  if [[ $RC -ne 0 ]]; then
+    KIND="FAILURE (exit code $RC)"
+    if [[ $RC -eq 42 ]]; then KIND="DEADLOCK (exit code 42)"; fi
+    if [[ $RC -eq 43 ]]; then KIND="MAX_STEPS / LIVELOCK (exit code 43)"; fi
+    echo "[ocamlmc] BUG FOUND on iteration $i/$ITERATIONS (seed=$SEED): $KIND"
+    echo "[ocamlmc] Trace saved to: $TRACE_OUT"
+    echo "[ocamlmc] Reproduce with: $0 -g $GRANULARITY --replay $TRACE_OUT $PROG"
+    exit $RC
+  fi
+done
+
+echo "[ocamlmc] PASS: $ITERATIONS/$ITERATIONS iterations completed without error."
+exit 0

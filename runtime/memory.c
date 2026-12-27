@@ -40,6 +40,7 @@
 #include "caml/platform.h"
 #include "caml/runtime_events.h"
 #include "caml/tsan.h"
+#include "caml/mc.h"
 
 /* Note [MM]: Enforcing the memory model.
 
@@ -444,6 +445,12 @@ CAMLexport CAMLweakdef void caml_initialize (volatile value *fp, value val)
 CAMLprim value caml_atomic_load_field (value obj, value vfield)
 {
   intnat field = Long_val(vfield);
+  if (caml_mc_enabled && !caml_domain_alone()) {
+    Begin_roots1(obj);
+    caml_mc_before_atomic(MC_EV_ATOMIC_LOAD, (uintptr_t)&Field(obj, field),
+                          false);
+    End_roots();
+  }
   if (caml_domain_alone()) {
     return Field(obj, field);
   } else {
@@ -497,6 +504,12 @@ CAMLprim value caml_atomic_exchange_field (value obj, value vfield, value v)
 {
   value ret;
   intnat field = Long_val(vfield);
+  if (caml_mc_enabled && !caml_domain_alone()) {
+    Begin_roots2(obj, v);
+    caml_mc_before_atomic(MC_EV_ATOMIC_EXCHANGE, (uintptr_t)&Field(obj, field),
+                          true);
+    End_roots();
+  }
   if (caml_domain_alone()) {
     ret = Field(obj, field);
     Field(obj, field) = v;
@@ -519,6 +532,12 @@ CAMLprim value caml_atomic_cas_field (
   value obj, value vfield, value oldval, value newval)
 {
   intnat field = Long_val(vfield);
+  if (caml_mc_enabled && !caml_domain_alone()) {
+    Begin_roots3(obj, oldval, newval);
+    caml_mc_before_atomic(MC_EV_ATOMIC_CAS, (uintptr_t)&Field(obj, field),
+                          true);
+    End_roots();
+  }
   if (caml_domain_alone()) {
     /* non-atomic CAS since only this thread can access the object */
     volatile value* p = &Field(obj, field);
@@ -553,6 +572,12 @@ CAMLprim value caml_atomic_fetch_add_field (value obj, value vfield, value incr)
 {
   intnat field = Long_val(vfield);
   value ret;
+  if (caml_mc_enabled && !caml_domain_alone()) {
+    Begin_roots1(obj);
+    caml_mc_before_atomic(MC_EV_ATOMIC_FETCH_ADD, (uintptr_t)&Field(obj, field),
+                          true);
+    End_roots();
+  }
   if (caml_domain_alone()) {
     value* p = &Op_val(obj)[field];
     ret = *p;

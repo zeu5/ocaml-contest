@@ -38,6 +38,7 @@
 #include "caml/globroots.h"
 #include "caml/startup.h"
 #include "caml/startup_aux.h"
+#include "caml/mc.h"
 
 /* Registers for the abstract machine:
         pc         the code pointer
@@ -78,6 +79,16 @@ sp is a local copy of the global variable Caml_state->current_stack->sp. */
     domain_state->current_stack->sp = sp; }
 #define Restore_after_gc \
   { sp = domain_state->current_stack->sp; accu = sp[0]; env = sp[1]; sp += 3; }
+
+/* Model checker shared-memory access hook (active only in full granularity). */
+#define Mc_mem_access(addr_expr, is_wr) do { \
+    if (caml_mc_full_mode && Is_block(accu)) { \
+      uintptr_t mc_addr__ = (uintptr_t)(addr_expr); \
+      Setup_for_gc; \
+      caml_mc_mem_access(mc_addr__, (is_wr)); \
+      Restore_after_gc; \
+    } \
+  } while (0)
 /* Do call asynchronous callbacks from allocation functions */
 #define Enter_gc(dom_st, wosize) do {                            \
     Setup_for_gc;                                                \
@@ -825,16 +836,22 @@ value caml_bytecode_interpreter(code_t prog, asize_t prog_size,
 /* Access to components of blocks */
 
     Instruct(GETFIELD0):
+      Mc_mem_access(&Field(accu, 0), false);
       accu = Field(accu, 0); Next;
     Instruct(GETFIELD1):
+      Mc_mem_access(&Field(accu, 1), false);
       accu = Field(accu, 1); Next;
     Instruct(GETFIELD2):
+      Mc_mem_access(&Field(accu, 2), false);
       accu = Field(accu, 2); Next;
     Instruct(GETFIELD3):
+      Mc_mem_access(&Field(accu, 3), false);
       accu = Field(accu, 3); Next;
     Instruct(GETFIELD):
+      Mc_mem_access(&Field(accu, *pc), false);
       accu = Field(accu, *pc); pc++; Next;
     Instruct(GETFLOATFIELD): {
+      Mc_mem_access(&Double_flat_field(accu, *pc), false);
       double d = Double_flat_field(accu, *pc++);
       Alloc_small(accu, Double_wosize, Double_tag, Enter_gc);
       Store_double_val(accu, d);
@@ -842,27 +859,33 @@ value caml_bytecode_interpreter(code_t prog, asize_t prog_size,
     }
 
     Instruct(SETFIELD0):
+      Mc_mem_access(&Field(accu, 0), true);
       caml_modify(&Field(accu, 0), *sp++);
       accu = Val_unit;
       Next;
     Instruct(SETFIELD1):
+      Mc_mem_access(&Field(accu, 1), true);
       caml_modify(&Field(accu, 1), *sp++);
       accu = Val_unit;
       Next;
     Instruct(SETFIELD2):
+      Mc_mem_access(&Field(accu, 2), true);
       caml_modify(&Field(accu, 2), *sp++);
       accu = Val_unit;
       Next;
     Instruct(SETFIELD3):
+      Mc_mem_access(&Field(accu, 3), true);
       caml_modify(&Field(accu, 3), *sp++);
       accu = Val_unit;
       Next;
     Instruct(SETFIELD):
+      Mc_mem_access(&Field(accu, *pc), true);
       caml_modify(&Field(accu, *pc), *sp++);
       accu = Val_unit;
       pc++;
       Next;
     Instruct(SETFLOATFIELD):
+      Mc_mem_access(&Double_flat_field(accu, *pc), true);
       Store_double_flat_field(accu, *pc, Double_val(*sp));
       accu = Val_unit;
       sp++;
@@ -881,10 +904,12 @@ value caml_bytecode_interpreter(code_t prog, asize_t prog_size,
       Next;
     }
     Instruct(GETVECTITEM):
+      Mc_mem_access(&Field(accu, Long_val(sp[0])), false);
       accu = Field(accu, Long_val(sp[0]));
       sp += 1;
       Next;
     Instruct(SETVECTITEM):
+      Mc_mem_access(&Field(accu, Long_val(sp[0])), true);
       caml_modify(&Field(accu, Long_val(sp[0])), sp[1]);
       accu = Val_unit;
       sp += 2;
@@ -893,10 +918,12 @@ value caml_bytecode_interpreter(code_t prog, asize_t prog_size,
 /* Bytes/String operations */
     Instruct(GETSTRINGCHAR):
     Instruct(GETBYTESCHAR):
+      Mc_mem_access(&Byte_u(accu, Long_val(sp[0])), false);
       accu = Val_int(Byte_u(accu, Long_val(sp[0])));
       sp += 1;
       Next;
     Instruct(SETBYTESCHAR):
+      Mc_mem_access(&Byte_u(accu, Long_val(sp[0])), true);
       Byte_u(accu, Long_val(sp[0])) = Int_val(sp[1]);
       sp += 2;
       accu = Val_unit;

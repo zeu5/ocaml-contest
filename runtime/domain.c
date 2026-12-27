@@ -58,6 +58,7 @@ typedef cpuset_t cpu_set_t;
 #include "caml/fiber.h"
 #include "caml/finalise.h"
 #include "caml/gc_ctrl.h"
+#include "caml/mc.h"
 #include "caml/globroots.h"
 #include "caml/intext.h"
 #include "caml/major_gc.h"
@@ -1362,7 +1363,11 @@ static void sync_result(value term_sync, value res)
   /* Synchronize with joining domains. To avoid deadlocks, we must not
      block. In particular, systhreads are still running on this
      domain. */
-  caml_plat_lock_non_blocking(Term_mutex(term_sync));
+  if (caml_mc_enabled) {
+    caml_mc_mutex_lock(Term_mutex(term_sync));
+  } else {
+    caml_plat_lock_non_blocking(Term_mutex(term_sync));
+  }
 
   /* Store result */
   volatile value *state = Term_state(term_sync);
@@ -1370,7 +1375,11 @@ static void sync_result(value term_sync, value res)
   caml_modify(state, res);
 
   /* Signal all the waiting domains to be woken up */
-  caml_plat_broadcast(Term_condition(term_sync));
+  if (caml_mc_enabled) {
+    caml_mc_cond_broadcast_no_yield(Term_condition(term_sync));
+  } else {
+    caml_plat_broadcast(Term_condition(term_sync));
+  }
 
   /* The mutex is unlocked after the domain is destroyed; we must
      release the local roots before this happens. */
@@ -1380,20 +1389,30 @@ static void sync_result(value term_sync, value res)
 static void sync_and_terminate(struct domain_ml_values *ml_values,
                                caml_result res)
 {
+  int my_unique_id = (int)domain_self->interruptor.unique_id;
   /* Allocate the result value. */
   value v = make_finished(res);
   sync_result(ml_values->term_sync, v);
   /* This domain currently holds a lock for [mut], which is kept alive
      by a global root inside ml_values. */
   caml_plat_mutex *mut = Term_mutex(ml_values->term_sync);
+  if (caml_mc_enabled) {
+    /* Release virtualized mutex without yielding so [caml_domain_terminate]
+       completes before the joining domain runs. */
+    caml_mc_mutex_unlock_no_yield(mut);
+  }
   /* Join all systhreads on this domain and release the runtime state. */
   caml_domain_terminate(false);
-  /* This domain has signaled all the waiting domains to be woken up.
-     We unlock [mut] to release the joining domains. The unlock is
-     done after [caml_domain_terminate] to ensure that this domain has
-     released all of its runtime state. The domain no longer exists at
-     this point but we can use [caml_plat_unlock]. */
-  caml_plat_unlock(mut);
+  if (caml_mc_enabled) {
+    caml_mc_domain_exit(my_unique_id);
+  } else {
+    /* This domain has signaled all the waiting domains to be woken up.
+       We unlock [mut] to release the joining domains. The unlock is
+       done after [caml_domain_terminate] to ensure that this domain has
+       released all of its runtime state. The domain no longer exists at
+       this point but we can use [caml_plat_unlock]. */
+    caml_plat_unlock(mut);
+  }
   caml_plat_assert_all_locks_unlocked();
 }
 
@@ -1430,6 +1449,10 @@ domain_thread_func(void* v)
   if (Is_exception_result(exn)) {
     sync_and_terminate(ml_values, Result_exception(exn));
     goto out2;
+  }
+
+  if (caml_mc_enabled) {
+    caml_mc_domain_start((int)domain_self->interruptor.unique_id);
   }
 
   caml_gc_log("Domain starting (unique_id = %" CAML_PRIuNAT ")",
@@ -1546,6 +1569,9 @@ CAMLprim value caml_domain_spawn(value callback, value term_sync)
     /* successfully created a domain.
        p.ml_values is now owned by that domain */
     caml_plat_thread_detach(th);
+    if (caml_mc_enabled) {
+      caml_mc_domain_spawn((int)p.unique_id);
+    }
   } else {
     CAMLassert (p.status == Dom_failed);
     /* failed */
@@ -2494,6 +2520,10 @@ bool caml_free_domains(void)
 
 CAMLprim value caml_ml_domain_cpu_relax(value t)
 {
+  if (caml_mc_enabled) {
+    caml_mc_cpu_relax();
+    return Val_unit;
+  }
   struct interruptor* self = &domain_self->interruptor;
   handle_incoming_otherwise_relax (self);
   return Val_unit;

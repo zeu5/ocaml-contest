@@ -60,6 +60,7 @@
 #include "caml/startup.h"
 #include "caml/startup_aux.h"
 #include "caml/version.h"
+#include "caml/mc.h"
 
 #include "build_config.h"
 
@@ -582,6 +583,9 @@ CAMLexport void caml_main(char_os **argv)
   /* Initialize the abstract machine */
   caml_init_gc ();
 
+  /* Initialize the multicore model checker if OCAML_MC is set */
+  caml_mc_init();
+
   /* bring up runtime_events after we've initialised the gc */
   CAML_RUNTIME_EVENTS_INIT();
 
@@ -633,8 +637,10 @@ CAMLexport void caml_main(char_os **argv)
                                                exception value.*/
       caml_debugger(UNCAUGHT_EXC, Val_unit);
     }
+    caml_mc_shutdown();
     caml_fatal_uncaught_exception(exn);
   }
+  caml_mc_shutdown();
   caml_terminate_signals();
 }
 
@@ -670,6 +676,9 @@ CAMLexport value caml_startup_code_exn(
 
   /* Initialize the abstract machine */
   caml_init_gc ();
+
+  /* Initialize the multicore model checker if OCAML_MC is set */
+  caml_mc_init();
 
   /* runtime_events has to be brought up after the gc */
   CAML_RUNTIME_EVENTS_INIT();
@@ -715,6 +724,7 @@ CAMLexport value caml_startup_code_exn(
   /* Execute the program */
   caml_debugger(PROGRAM_START, Val_unit);
   res = caml_interprete(caml_start_code, caml_code_size);
+  caml_mc_shutdown();
   caml_terminate_signals();
   return res;
 }

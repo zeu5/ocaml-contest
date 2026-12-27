@@ -25,6 +25,7 @@
 #include "caml/sync.h"
 #include "caml/sys.h"
 #include "caml/runtime_events.h"
+#include "caml/mc.h"
 
 /* System-dependent part */
 #ifdef _WIN32
@@ -63,6 +64,7 @@ CAMLexport void caml_check_error(int retcode, char const * msg)
 
 static void caml_mutex_finalize(value wrapper)
 {
+  if (caml_mc_enabled) caml_mc_mutex_destroy(Mutex_val(wrapper));
   sync_mutex_destroy(Mutex_val(wrapper));
 }
 
@@ -117,6 +119,12 @@ CAMLprim value caml_ml_mutex_lock(value wrapper)
   sync_retcode retcode;
   sync_mutex mut = Mutex_val(wrapper);
 
+  if (caml_mc_enabled) {
+    retcode = caml_mc_mutex_lock(mut);
+    caml_check_error(retcode, "Mutex.lock");
+    CAMLreturn(Val_unit);
+  }
+
   /* PR#4351: first try to acquire mutex without releasing the master lock */
   if (sync_mutex_trylock(mut) != MUTEX_PREVIOUSLY_UNLOCKED) {
     /* If unsuccessful, block on mutex */
@@ -132,6 +140,12 @@ CAMLprim value caml_ml_mutex_unlock(value wrapper)
 {
   sync_retcode retcode;
   sync_mutex mut = Mutex_val(wrapper);
+  if (caml_mc_enabled) {
+    CAMLparam1(wrapper);
+    retcode = caml_mc_mutex_unlock(mut);
+    caml_check_error(retcode, "Mutex.unlock");
+    CAMLreturn(Val_unit);
+  }
   /* PR#4351: no need to release and reacquire master lock */
   retcode = sync_mutex_unlock(mut);
   caml_check_error(retcode, "Mutex.unlock");
@@ -142,6 +156,13 @@ CAMLprim value caml_ml_mutex_try_lock(value wrapper)
 {
   sync_mutex mut = Mutex_val(wrapper);
   sync_retcode retcode;
+  if (caml_mc_enabled) {
+    CAMLparam1(wrapper);
+    retcode = caml_mc_mutex_try_lock(mut);
+    if (retcode == MUTEX_ALREADY_LOCKED) CAMLreturn(Val_false);
+    caml_check_error(retcode, "Mutex.try_lock");
+    CAMLreturn(Val_true);
+  }
   retcode = sync_mutex_trylock(mut);
   if (retcode == MUTEX_ALREADY_LOCKED) return Val_false;
   caml_check_error(retcode, "Mutex.try_lock");
@@ -152,6 +173,7 @@ CAMLprim value caml_ml_mutex_try_lock(value wrapper)
 
 static void caml_condition_finalize(value wrapper)
 {
+  if (caml_mc_enabled) caml_mc_cond_destroy(Condition_val(wrapper));
   sync_condvar_destroy(Condition_val(wrapper));
 }
 
@@ -198,9 +220,13 @@ CAMLprim value caml_ml_condition_wait(value wcond, value wmut)
   sync_retcode retcode;
 
   CAML_EV_BEGIN(EV_DOMAIN_CONDITION_WAIT);
-  caml_enter_blocking_section();
-  retcode = sync_condvar_wait(cond, mut);
-  caml_leave_blocking_section();
+  if (caml_mc_enabled) {
+    retcode = caml_mc_cond_wait(cond, mut);
+  } else {
+    caml_enter_blocking_section();
+    retcode = sync_condvar_wait(cond, mut);
+    caml_leave_blocking_section();
+  }
   caml_check_error(retcode, "Condition.wait");
   CAML_EV_END(EV_DOMAIN_CONDITION_WAIT);
 
@@ -209,6 +235,12 @@ CAMLprim value caml_ml_condition_wait(value wcond, value wmut)
 
 CAMLprim value caml_ml_condition_signal(value wrapper)
 {
+  if (caml_mc_enabled) {
+    CAMLparam1(wrapper);
+    caml_check_error(caml_mc_cond_signal(Condition_val(wrapper)),
+                     "Condition.signal");
+    CAMLreturn(Val_unit);
+  }
   caml_check_error(sync_condvar_signal(Condition_val(wrapper)),
                  "Condition.signal");
   return Val_unit;
@@ -216,6 +248,12 @@ CAMLprim value caml_ml_condition_signal(value wrapper)
 
 CAMLprim value caml_ml_condition_broadcast(value wrapper)
 {
+  if (caml_mc_enabled) {
+    CAMLparam1(wrapper);
+    caml_check_error(caml_mc_cond_broadcast(Condition_val(wrapper)),
+                     "Condition.broadcast");
+    CAMLreturn(Val_unit);
+  }
   caml_check_error(sync_condvar_broadcast(Condition_val(wrapper)),
                  "Condition.broadcast");
   return Val_unit;
