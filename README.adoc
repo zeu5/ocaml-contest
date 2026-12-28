@@ -9,7 +9,7 @@ When disabled (default), the runtime behaves identically to stock OCaml with neg
 * *Single-active-domain cooperative scheduling* with stop-the-world (STW) GC safety (parked domains release their domain lock via `caml_enter_blocking_section` so backup threads service GC barriers without deadlocking).
 * *Configurable instrumentation granularity*: `sync` (synchronization & atomic points only) or `full` (adds shared-memory field, array, and bytes reads/writes in the bytecode interpreter).
 * *Virtualized `Mutex` and `Condition`* wait queues (automatically covering `Semaphore` and `Domain.join`) with exact *deadlock detection* (exit code `42`) and step-bound livelock detection (exit code `43`).
-* *Pluggable strategy interface* (`caml_mc_strategy_t`) with built-in `random`, `pct`, `fair-pct`, and deterministic `replay` strategies, and structured event reporting designed to support future DPOR / TruSt strategies.
+* *Pluggable strategy interface* (`caml_mc_strategy_t`) with JMC-style persistent cross-iteration state and a `fork()`-based multi-iteration coordinator, supporting `random`, `pct`, `fair-pct`, `trust` (SC TruSt DPOR), and deterministic `replay`.
 
 == Building
 
@@ -69,8 +69,11 @@ tools/ocamlmc -n 50 -s random -g sync my_test.byte
 # Run with PCT (Probabilistic Concurrency Testing)
 tools/ocamlmc -n 50 -s pct --pct-depth 2 --pct-steps 20 -g sync my_test.byte
 
+# Run with systematic SC TruSt DPOR (explores non-equivalent execution graphs)
+tools/ocamlmc -n 100 -s trust -g sync my_test.byte
+
 # Run with full shared-memory instrumentation (catches non-atomic ref/field races)
-tools/ocamlmc -n 50 -s random -g full my_test.byte
+tools/ocamlmc -n 100 -s trust -g full my_test.byte
 
 # Deterministically replay a saved failing schedule
 tools/ocamlmc -g full --replay /tmp/ocamlmc_fail.trace my_test.byte
@@ -79,7 +82,7 @@ tools/ocamlmc -g full --replay /tmp/ocamlmc_fail.trace my_test.byte
 === `tools/ocamlmc` Options
 
 * `-n, --iterations <N>`: Number of test runs (default: `50`)
-* `-s, --strategy <S>`: `random` | `pct` | `fair-pct` | `replay` (default: `random`)
+* `-s, --strategy <S>`: `random` | `pct` | `fair-pct` | `trust` | `replay` (default: `random`)
 * `-g, --granularity <G>`: `sync` | `full` (default: `sync`)
 * `--seed <SEED>`: Base PRNG seed (default: `1`)
 * `--pct-depth <D>`: Bug depth for `pct` / `fair-pct` (default: `2`)
@@ -110,11 +113,16 @@ OCAML_MC="strategy=pct,granularity=full,seed=42,pct_depth=2,pct_steps=30,trace_o
 * *`random`*: Picks an enabled domain uniformly at random at each scheduling point.
 * *`pct`*: Probabilistic Concurrency Testing — assigns random priorities to domains and introduces `d - 1` random priority-lowering points (bug depth `d`).
 * *`fair-pct`*: Applies `pct` priorities for `fair_prefix` steps, then switches to uniform random scheduling to ensure liveness for spin-loops.
+* *`trust`*: Systematic SC TruSt DPOR (based on Kokologiannakis et al., POPL 2022 & JMC's `TrustStrategy`). Builds execution graphs (`po`, `rf`, `co`, `porf` vector clocks), explores forward/backward/RMW/lock-conflict revisits gated by TruSt's maximal-extension criterion, and linearizes SC-consistent graphs for deterministic replay.
 * *`replay`*: Deterministically follows a previously recorded schedule trace.
 
 == Key Files
 
-* `runtime/caml/mc.h`, `runtime/mc.c`: Core model checker, scheduler, deadlock detector, virtualized `Mutex`/`Condition` tables, trace recorder, and built-in strategies.
+* `runtime/caml/mc.h`, `runtime/mc.c`: Public internal MC header and runtime entry point (`fork()`-based multi-iteration coordinator, scheduler, deadlock detector, virtualized `Mutex`/`Condition` tables with deterministic location IDs, and trace recorder).
+* `runtime/mc/`: Modular strategy implementations:
+** `runtime/mc/mc_internal.h`: Shared internal definitions and PRNG helpers.
+** `runtime/mc/mc_strategies.c`: `random`, `pct`, `fair-pct`, and `replay` strategies.
+** `runtime/mc/mc_trust.c`: SC TruSt DPOR strategy (execution graphs, `porf` vector clocks, SC linearization, forward/backward/RMW/lock revisits, and maximal-extension pruning).
 * `runtime/domain.c`: Domain spawn/start handshake, termination/`term_sync` hooks, and `cpu_relax` yielding.
 * `runtime/sync.c`: Virtualized `Mutex` and `Condition` primitives.
 * `runtime/memory.c`: `Atomic` operation hooks (`load`, `exchange`, `cas`, `fetch_add`).

@@ -28,9 +28,15 @@ extern "C" {
 extern int caml_mc_enabled;
 extern int caml_mc_full_mode;
 
+/* Dedicated exit codes */
+#define CAML_MC_EXIT_DEADLOCK   42
+#define CAML_MC_EXIT_MAX_STEPS  43
+#define CAML_MC_EXIT_REPLAY_ERR 44
+#define CAML_MC_EXIT_HALTED     45 /* Strategy halted/pruned execution (not a bug) */
+
 /* Event kinds reported by the runtime to the model checker.
-   Structured to support both randomized strategies (Random, PCT, Fair-PCT)
-   and future execution-graph / DPOR (TruSt) strategies. */
+   Structured to support randomized strategies (Random, PCT, Fair-PCT),
+   Replay, and execution-graph DPOR strategies (TruSt). */
 typedef enum {
   MC_EV_NONE = 0,
   MC_EV_DOMAIN_SPAWN,
@@ -53,28 +59,67 @@ typedef enum {
 typedef struct {
   int dom_id;
   caml_mc_event_kind_t kind;
-  uintptr_t addr;      /* Target memory address or sync object pointer */
+  uintptr_t addr;      /* Target memory address, sync object, or child dom_id */
   bool is_write;
   bool is_atomic;
 } caml_mc_event_t;
 
-/* Pluggable scheduling strategy interface */
+/* JMC-inspired scheduling action & choice returned by strategies */
+typedef enum {
+  MC_ACTION_CONTINUE = 0,
+  MC_ACTION_HALT_TASK,
+  MC_ACTION_HALT_EXECUTION
+} caml_mc_action_t;
+
+typedef struct {
+  int next_dom;            /* Chosen runnable domain ID (-1 if none/halt) */
+  caml_mc_action_t action; /* CONTINUE, HALT_TASK, or HALT_EXECUTION */
+  bool has_value;          /* Optional value injection (for graph DPOR/TruSt) */
+  intnat injected_value;
+} caml_mc_choice_t;
+
+/* Configuration passed to strategies on initialization */
+typedef struct {
+  uint64_t iterations;
+  uint64_t seed;
+  int pct_depth;
+  uint64_t pct_steps;
+  uint64_t fair_prefix;
+  uint64_t max_steps;
+  int full_mode;
+  int verbose;
+  const char *trace_in;
+  const char *trace_out;
+} caml_mc_config_t;
+
+/* Generic JMC-inspired Strategy interface with persistent cross-iteration state.
+   Each strategy allocates and owns its own opaque [state] pointer, which lives
+   in the coordinator process across all exploration iterations. */
 typedef struct caml_mc_strategy {
   const char *name;
-  void (*init)(void *ctx, uint64_t seed, int pct_depth, uint64_t pct_steps,
-               uint64_t fair_prefix, const char *trace_in);
-  void (*destroy)(void *ctx);
-  void (*on_spawn)(void *ctx, int parent_id, int child_id);
-  void (*on_exit)(void *ctx, int dom_id);
-  void (*on_event)(void *ctx, const caml_mc_event_t *ev);
-  int  (*pick_next)(void *ctx, const int *runnable_ids, int runnable_count,
-                    int current_dom_id, uint64_t step);
-  void *ctx;
+  void *state;
+
+  /* One-time setup & teardown across the whole model-checking session */
+  void (*init)(void *state, const caml_mc_config_t *cfg);
+  void (*teardown)(void *state);
+
+  /* Per-iteration lifecycle (mirrors JMC's hasNext / resetIteration / teardown) */
+  bool (*has_next_iteration)(void *state, uint64_t iteration);
+  void (*init_iteration)(void *state, uint64_t iteration);
+  void (*teardown_iteration)(void *state, uint64_t iteration, int exit_code);
+
+  /* Event notification & scheduling decision (mirrors JMC's updateEvent / nextTask) */
+  caml_mc_action_t (*update_event)(void *state, const caml_mc_event_t *ev);
+  caml_mc_choice_t (*next_task)(void *state, const int *runnable_ids,
+                                int runnable_count, int current_dom_id,
+                                uint64_t step);
 } caml_mc_strategy_t;
 
-/* Lifecycle */
+/* Lifecycle & Multi-iteration coordinator */
 void caml_mc_init(void);
 void caml_mc_shutdown(void);
+bool caml_mc_is_multi_run(void);
+int  caml_mc_run_loop(code_t start_code, asize_t code_size);
 
 /* Domain lifecycle hooks (called from runtime/domain.c) */
 void caml_mc_domain_spawn(int child_unique_id);

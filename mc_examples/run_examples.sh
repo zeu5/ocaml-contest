@@ -50,3 +50,15 @@ echo "-> exit code: $?"
 "$OCAMLMC" -g sync --replay /tmp/ex_bank_deadlock.trace "$DIR/bank_transfer_deadlock.byte"
 echo "-> replay exit code: $?"
 set -e
+
+echo ""
+echo "=== 6. Systematic SC TruSt DPOR (bank_transfer_deadlock, counter_atomic_buggy, counter_unlocked) ==="
+set +e
+"$OCAMLMC" -n 100 -s trust -g sync --trace-out /tmp/ex_trust_deadlock.trace "$DIR/bank_transfer_deadlock.byte"
+echo "-> trust deadlock exit code: $?"
+"$OCAMLMC" -n 100 -s trust -g sync --trace-out /tmp/ex_trust_atomic.trace "$DIR/counter_atomic_buggy.byte"
+echo "-> trust atomic bug exit code: $?"
+"$OCAMLMC" -n 100 -s trust -g full --trace-out /tmp/ex_trust_unlocked.trace "$DIR/counter_unlocked.byte"
+echo "-> trust unlocked counter exit code: $?"
+set -e
+"$OCAMLMC" -n 200 -s trust -g sync "$DIR/counter_atomic.byte"

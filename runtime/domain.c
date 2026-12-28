@@ -1532,6 +1532,12 @@ CAMLprim value caml_domain_spawn(value callback, value term_sync)
     if (Is_exception_result(res)) caml_raise(Extract_exception(res));
   }
 
+  /* Under model checking, promote parent's minor heap before spawning so
+     shared objects live at stable major-heap addresses across domains/runs. */
+  if (caml_mc_enabled) {
+    caml_minor_collection();
+  }
+
   p.parent = domain_self;
   p.status = Dom_starting;
 

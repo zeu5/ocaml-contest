@@ -21,7 +21,7 @@ Usage: $(basename "$0") [options] <program.byte> [-- args...]
 
 Options:
   -n, --iterations <N>     Number of test iterations (default: $ITERATIONS)
-  -s, --strategy <S>       random | pct | fair-pct | replay (default: $STRATEGY)
+  -s, --strategy <S>       random | pct | fair-pct | trust | replay (default: $STRATEGY)
   -g, --granularity <G>    sync | full (default: $GRANULARITY)
   --seed <SEED>            Base PRNG seed (default: $BASE_SEED)
   --pct-depth <D>          Bug depth for pct/fair-pct (default: $PCT_DEPTH)
@@ -91,23 +91,13 @@ fi
 
 echo "[ocamlmc] Running $PROG: iterations=$ITERATIONS strategy=$STRATEGY granularity=$GRANULARITY base_seed=$BASE_SEED"
 
-for ((i = 1; i <= ITERATIONS; i++)); do
-  SEED=$((BASE_SEED + i - 1))
-  MC_CFG="strategy=${STRATEGY},granularity=${GRANULARITY},seed=${SEED},pct_depth=${PCT_DEPTH},pct_steps=${PCT_STEPS},fair_prefix=${FAIR_PREFIX},max_steps=${MAX_STEPS},trace_out=${TRACE_OUT},verbose=${VERBOSE}"
-  set +e
-  OCAML_MC="$MC_CFG" "$OCAMLRUN" "$PROG" "$@"
-  RC=$?
-  set -e
-  if [[ $RC -ne 0 ]]; then
-    KIND="FAILURE (exit code $RC)"
-    if [[ $RC -eq 42 ]]; then KIND="DEADLOCK (exit code 42)"; fi
-    if [[ $RC -eq 43 ]]; then KIND="MAX_STEPS / LIVELOCK (exit code 43)"; fi
-    echo "[ocamlmc] BUG FOUND on iteration $i/$ITERATIONS (seed=$SEED): $KIND"
-    echo "[ocamlmc] Trace saved to: $TRACE_OUT"
-    echo "[ocamlmc] Reproduce with: $0 -g $GRANULARITY --replay $TRACE_OUT $PROG"
-    exit $RC
-  fi
-done
-
-echo "[ocamlmc] PASS: $ITERATIONS/$ITERATIONS iterations completed without error."
+MC_CFG="strategy=${STRATEGY},granularity=${GRANULARITY},iterations=${ITERATIONS},seed=${BASE_SEED},pct_depth=${PCT_DEPTH},pct_steps=${PCT_STEPS},fair_prefix=${FAIR_PREFIX},max_steps=${MAX_STEPS},trace_out=${TRACE_OUT},verbose=${VERBOSE}"
+set +e
+OCAML_MC="$MC_CFG" "$OCAMLRUN" "$PROG" "$@"
+RC=$?
+set -e
+if [[ $RC -ne 0 ]]; then
+  echo "[ocamlmc] Reproduce with: $0 -g $GRANULARITY --replay $TRACE_OUT $PROG"
+  exit $RC
+fi
 exit 0

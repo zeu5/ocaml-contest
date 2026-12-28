@@ -629,6 +629,12 @@ CAMLexport void caml_main(char_os **argv)
 #endif
   /* Execute the program */
   caml_debugger(PROGRAM_START, Val_unit);
+  if (caml_mc_is_multi_run()) {
+    int rc = caml_mc_run_loop(caml_start_code, caml_code_size);
+    caml_mc_shutdown();
+    caml_terminate_signals();
+    exit(rc);
+  }
   res = caml_interprete(caml_start_code, caml_code_size);
   if (Is_exception_result(res)) {
     value exn = Extract_exception(res);
@@ -723,6 +729,12 @@ CAMLexport value caml_startup_code_exn(
   caml_init_section_table(section_table, section_table_size);
   /* Execute the program */
   caml_debugger(PROGRAM_START, Val_unit);
+  if (caml_mc_is_multi_run()) {
+    int rc = caml_mc_run_loop(caml_start_code, caml_code_size);
+    caml_mc_shutdown();
+    caml_terminate_signals();
+    exit(rc);
+  }
   res = caml_interprete(caml_start_code, caml_code_size);
   caml_mc_shutdown();
   caml_terminate_signals();
