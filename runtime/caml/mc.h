@@ -88,6 +88,8 @@ typedef struct {
   uint64_t max_steps;
   int full_mode;
   int verbose;
+  int debug;
+  const char *graph_dir;
   const char *trace_in;
   const char *trace_out;
 } caml_mc_config_t;

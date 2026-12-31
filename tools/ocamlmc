@@ -11,6 +11,8 @@ FAIR_PREFIX=1000
 MAX_STEPS=1000000
 REPLAY_TRACE=""
 TRACE_OUT="/tmp/ocamlmc_fail.trace"
+DEBUG=0
+GRAPH_DIR=""
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 OCAMLRUN="${SCRIPT_DIR}/../runtime/ocamlrun"
 VERBOSE=0
@@ -30,6 +32,8 @@ Options:
   --max-steps <M>          Max scheduling steps per run (default: $MAX_STEPS)
   --replay <TRACE>         Replay a recorded schedule trace
   --trace-out <PATH>       Save failing trace to PATH (default: $TRACE_OUT)
+  --debug                  Record execution graphs (TruSt) to /tmp/ocamlmc_graphs
+  --graph-dir <DIR>        Record execution graphs (TruSt) to DIR (implies --debug)
   --ocamlrun <PATH>        Path to ocamlrun (default: $OCAMLRUN)
   -v, --verbose            Print every scheduling decision
   -h, --help               Show this help
@@ -48,6 +52,8 @@ while [[ $# -gt 0 ]]; do
     --max-steps) MAX_STEPS="$2"; shift 2 ;;
     --replay) REPLAY_TRACE="$2"; STRATEGY="replay"; ITERATIONS=1; shift 2 ;;
     --trace-out) TRACE_OUT="$2"; shift 2 ;;
+    --debug) DEBUG=1; shift ;;
+    --graph-dir) GRAPH_DIR="$2"; DEBUG=1; shift 2 ;;
     --ocamlrun) OCAMLRUN="$2"; shift 2 ;;
     -v|--verbose) VERBOSE=1; shift ;;
     -h|--help) usage; exit 0 ;;
@@ -91,7 +97,10 @@ fi
 
 echo "[ocamlmc] Running $PROG: iterations=$ITERATIONS strategy=$STRATEGY granularity=$GRANULARITY base_seed=$BASE_SEED"
 
-MC_CFG="strategy=${STRATEGY},granularity=${GRANULARITY},iterations=${ITERATIONS},seed=${BASE_SEED},pct_depth=${PCT_DEPTH},pct_steps=${PCT_STEPS},fair_prefix=${FAIR_PREFIX},max_steps=${MAX_STEPS},trace_out=${TRACE_OUT},verbose=${VERBOSE}"
+MC_CFG="strategy=${STRATEGY},granularity=${GRANULARITY},iterations=${ITERATIONS},seed=${BASE_SEED},pct_depth=${PCT_DEPTH},pct_steps=${PCT_STEPS},fair_prefix=${FAIR_PREFIX},max_steps=${MAX_STEPS},trace_out=${TRACE_OUT},debug=${DEBUG},verbose=${VERBOSE}"
+if [[ -n "$GRAPH_DIR" ]]; then
+  MC_CFG="${MC_CFG},graph_dir=${GRAPH_DIR}"
+fi
 set +e
 OCAML_MC="$MC_CFG" "$OCAMLRUN" "$PROG" "$@"
 RC=$?

@@ -19,6 +19,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 
 #include "caml/mc.h"
 #include "mc_internal.h"
@@ -85,6 +86,9 @@ typedef struct {
 typedef struct {
   uint64_t max_iterations;
   int verbose;
+  int debug;
+  char graph_dir[512];
+  FILE *index_fp;
 
   /* Persistent worklist (DFS stack of revisited graphs) */
   trust_work_item_t *worklist;
@@ -787,6 +791,144 @@ static void try_backward_revisits(trust_state_t *st, int w_id)
 }
 
 /* =========================================================================
+ * Debug Execution Graph Export (Graphviz DOT)
+ * ========================================================================= */
+
+static const char *trust_ev_type_name(trust_ev_type_t t)
+{
+  switch (t) {
+    case TEV_INIT:   return "INIT";
+    case TEV_READ:   return "READ";
+    case TEV_WRITE:  return "WRITE";
+    case TEV_RMW:    return "RMW";
+    case TEV_LOCK:   return "LOCK";
+    case TEV_UNLOCK: return "UNLOCK";
+    case TEV_SPAWN:  return "SPAWN";
+    case TEV_EXIT:   return "EXIT";
+    case TEV_SYNC:   return "SYNC";
+    default:         return "EV";
+  }
+}
+
+static const char *trust_ev_color(trust_ev_type_t t)
+{
+  switch (t) {
+    case TEV_INIT:   return "#e0e0e0";
+    case TEV_READ:   return "#d6eaf8";
+    case TEV_WRITE:  return "#d4efdf";
+    case TEV_RMW:    return "#fcf3cf";
+    case TEV_LOCK:   return "#fadbd8";
+    case TEV_UNLOCK: return "#fdebd0";
+    case TEV_SPAWN:  return "#e8daef";
+    case TEV_EXIT:   return "#ebdef0";
+    default:         return "#f2f3f4";
+  }
+}
+
+static const char *trust_status_name(int exit_code)
+{
+  if (exit_code == 0) return "PASS";
+  if (exit_code == CAML_MC_EXIT_DEADLOCK) return "DEADLOCK";
+  if (exit_code == CAML_MC_EXIT_MAX_STEPS) return "MAX_STEPS";
+  if (exit_code == CAML_MC_EXIT_HALTED) return "HALTED";
+  return "BUG";
+}
+
+static void trust_dump_graph_dot(trust_state_t *st, uint64_t iter,
+                                 int exit_code)
+{
+  if (!st->debug || st->graph_dir[0] == '\0') return;
+
+  const trust_graph_t *g = &st->cur_graph;
+  const char *status = trust_status_name(exit_code);
+  char filename[64];
+  char fullpath[600];
+  snprintf(filename, sizeof(filename), "graph_%04" PRIu64 "_%s.dot",
+           iter, status);
+  snprintf(fullpath, sizeof(fullpath), "%s/%s", st->graph_dir, filename);
+
+  FILE *f = fopen(fullpath, "w");
+  if (!f) return;
+
+  fprintf(f, "digraph G_%" PRIu64 " {\n", iter);
+  fprintf(f, "  rankdir=TB;\n");
+  fprintf(f, "  node [shape=box, style=\"filled,rounded\", fontname=\"Helvetica\", fontsize=10];\n");
+  fprintf(f, "  edge [fontname=\"Helvetica\", fontsize=9];\n");
+  fprintf(f, "  label=\"Iteration %" PRIu64 " — %s (exit=%d, events=%d)\";\n",
+          iter, status, exit_code, g->num_nodes - 1);
+  fprintf(f, "  labelloc=t;\n\n");
+
+  /* INIT node */
+  fprintf(f, "  n0 [label=\"INIT (0)\", shape=ellipse, fillcolor=\"#e0e0e0\"];\n\n");
+
+  /* Find max domain id present in graph */
+  int max_dom = -1;
+  for (int i = 1; i < g->num_nodes; i++) {
+    if (g->nodes[i].dom_id > max_dom) max_dom = g->nodes[i].dom_id;
+  }
+
+  /* Emit per-domain clusters and po edges */
+  for (int d = 0; d <= max_dom; d++) {
+    bool has_any = false;
+    for (int i = 1; i < g->num_nodes; i++) {
+      if (g->nodes[i].dom_id == d) { has_any = true; break; }
+    }
+    if (!has_any) continue;
+
+    fprintf(f, "  subgraph cluster_dom_%d {\n", d);
+    fprintf(f, "    label=\"Domain %d\";\n", d);
+    fprintf(f, "    style=dashed; color=\"#7f8c8d\";\n");
+    int prev = -1;
+    for (int i = 1; i < g->num_nodes; i++) {
+      const trust_node_t *nd = &g->nodes[i];
+      if (nd->dom_id != d) continue;
+      const char *border = nd->is_maximal ? "filled,rounded" : "filled,rounded,bold";
+      const char *bcolor = nd->is_maximal ? "#2c3e50" : "#c0392b";
+      fprintf(f,
+              "    n%d [label=\"(%d,%d) %s\\nloc=0x%" PRIx64 "%s\", "
+              "fillcolor=\"%s\", style=\"%s\", color=\"%s\"];\n",
+              nd->id, nd->dom_id, nd->po_idx,
+              trust_ev_type_name(nd->type), nd->loc,
+              nd->is_maximal ? "" : " [revisited]",
+              trust_ev_color(nd->type), border, bcolor);
+      if (prev != -1) {
+        fprintf(f, "    n%d -> n%d [label=\"po\", color=\"#2c3e50\", weight=10];\n",
+                prev, nd->id);
+      }
+      prev = nd->id;
+    }
+    fprintf(f, "  }\n\n");
+  }
+
+  /* Emit rf (green), co (red), and causal (blue dashed) edges */
+  for (int i = 1; i < g->num_nodes; i++) {
+    const trust_node_t *nd = &g->nodes[i];
+    if (nd->rf >= 0) {
+      fprintf(f, "  n%d -> n%d [label=\"rf\", color=\"#27ae60\", fontcolor=\"#27ae60\"];\n",
+              nd->rf, nd->id);
+    }
+    if (nd->co_prev > 0) {
+      fprintf(f, "  n%d -> n%d [label=\"co\", color=\"#e74c3c\", fontcolor=\"#e74c3c\"];\n",
+              nd->co_prev, nd->id);
+    }
+    if (nd->causal_in > 0) {
+      const char *clabel = (g->nodes[nd->causal_in].type == TEV_SPAWN) ? "spawn" : "wake";
+      fprintf(f, "  n%d -> n%d [label=\"%s\", style=dashed, color=\"#2980b9\", fontcolor=\"#2980b9\"];\n",
+              nd->causal_in, nd->id, clabel);
+    }
+  }
+
+  fprintf(f, "}\n");
+  fclose(f);
+
+  if (st->index_fp) {
+    fprintf(st->index_fp, "%" PRIu64 "\t%s\t%d\t%d\t%s\n",
+            iter, status, exit_code, g->num_nodes - 1, filename);
+    fflush(st->index_fp);
+  }
+}
+
+/* =========================================================================
  * caml_mc_strategy_t Implementation
  * ========================================================================= */
 
@@ -822,6 +964,18 @@ static void trust_init(void *vstate, const caml_mc_config_t *cfg)
   memset(st, 0, sizeof(*st));
   st->max_iterations = cfg->iterations > 1 ? cfg->iterations : 100000;
   st->verbose = cfg->verbose;
+  st->debug = cfg->debug;
+  if (st->debug && cfg->graph_dir && cfg->graph_dir[0] != '\0') {
+    strncpy(st->graph_dir, cfg->graph_dir, sizeof(st->graph_dir) - 1);
+    mkdir(st->graph_dir, 0755);
+    char idx_path[600];
+    snprintf(idx_path, sizeof(idx_path), "%s/index.tsv", st->graph_dir);
+    st->index_fp = fopen(idx_path, "w");
+    if (st->index_fp) {
+      fprintf(st->index_fp, "iter\tstatus\texit_code\tevents\tdot_file\n");
+      fflush(st->index_fp);
+    }
+  }
 
   /* Push initial empty graph onto worklist to seed iteration 1 */
   trust_graph_t empty;
@@ -840,9 +994,16 @@ static void trust_teardown(void *vstate)
   free(st->worklist);
   graph_free(&st->cur_graph);
   free(st->cur_replay);
+  if (st->index_fp) {
+    fclose(st->index_fp);
+    st->index_fp = NULL;
+  }
   fprintf(stderr,
           "[trust] Summary: explored=%" PRIu64 " graphs, pruned_inconsistent=%" PRIu64 ", pruned_nonmaximal=%" PRIu64 "\n",
           st->explored_graphs, st->pruned_inconsistent, st->pruned_nonmaximal);
+  if (st->debug && st->graph_dir[0] != '\0') {
+    fprintf(stderr, "[trust] Execution graphs saved to: %s\n", st->graph_dir);
+  }
   free(st);
 }
 
@@ -874,7 +1035,7 @@ static void trust_teardown_iteration(void *vstate, uint64_t iteration,
                                      int exit_code)
 {
   trust_state_t *st = (trust_state_t *)vstate;
-  (void)iteration;
+  trust_dump_graph_dot(st, iteration, exit_code);
   if (exit_code != CAML_MC_EXIT_HALTED) {
     st->explored_graphs++;
   }

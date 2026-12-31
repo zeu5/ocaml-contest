@@ -111,6 +111,7 @@ static struct {
   uint64_t step_count;
   caml_mc_config_t cfg;
   char strategy_name[64];
+  char graph_dir_path[512];
   char trace_out_path[512];
   char trace_in_path[512];
   FILE *trace_out_fp;
@@ -536,6 +537,8 @@ static void parse_config(const char *env_str)
         mc.cfg.full_mode = 0;
       } else if (strcmp(tok, "verbose") == 0) {
         mc.cfg.verbose = 1;
+      } else if (strcmp(tok, "debug") == 0) {
+        mc.cfg.debug = 1;
       }
       continue;
     }
@@ -564,6 +567,11 @@ static void parse_config(const char *env_str)
       strncpy(mc.trace_out_path, v, sizeof(mc.trace_out_path) - 1);
     } else if (strcmp(k, "trace_in") == 0) {
       strncpy(mc.trace_in_path, v, sizeof(mc.trace_in_path) - 1);
+    } else if (strcmp(k, "graph_dir") == 0) {
+      strncpy(mc.graph_dir_path, v, sizeof(mc.graph_dir_path) - 1);
+      mc.cfg.debug = 1;
+    } else if (strcmp(k, "debug") == 0) {
+      mc.cfg.debug = atoi(v);
     } else if (strcmp(k, "verbose") == 0) {
       mc.cfg.verbose = atoi(v);
     }
@@ -595,6 +603,11 @@ void caml_mc_init(void)
   strcpy(mc.strategy_name, "random");
 
   parse_config(env);
+  if (mc.cfg.debug && mc.graph_dir_path[0] == '\0') {
+    strncpy(mc.graph_dir_path, "/tmp/ocamlmc_graphs",
+            sizeof(mc.graph_dir_path) - 1);
+  }
+  mc.cfg.graph_dir = mc.graph_dir_path;
   mc.cfg.trace_in = mc.trace_in_path;
   mc.cfg.trace_out = mc.trace_out_path;
 
